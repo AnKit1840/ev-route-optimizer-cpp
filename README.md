@@ -24,6 +24,10 @@ This project models the road network as a **directed, weighted graph** and uses 
 
 <!-- Add the public recording URL here when available. -->
 
+
+https://github.com/user-attachments/assets/b6beba6a-e15a-42d4-b30e-1df84bce5d7b
+
+
 On the road from **Ridge Hub (A)** to **Valley Charge (B)**, the vehicle consumes **1.0 kWh** and recovers **2.5 kWh** through regenerative braking. The optimizer reports **−1.5 kWh**, meaning the battery gains **1.5 kWh** over the trip.
 
 ```text
