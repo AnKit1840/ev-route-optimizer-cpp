@@ -1,45 +1,178 @@
 # Electric Vehicle Route Optimizer
 
-A C++14 graph-theory routing engine that computes **all-pairs minimum-energy paths** between Electric Vehicle (EV) charging stations — accounting for both **energy consumption** and **regenerative braking recovery**.
+![C++14](https://img.shields.io/badge/C%2B%2B-14-00599C?logo=cplusplus)
+![Johnson's algorithm](https://img.shields.io/badge/Algorithm-Johnson%27s-orange)
+![21 tests passed](https://img.shields.io/badge/Tests-21%20passed-brightgreen)
+![No external libraries](https://img.shields.io/badge/External%20libraries-0-success)
 
----
+Find the **minimum net energy** route between charging stations, including roads where regenerative braking returns more energy than the vehicle consumes. This C++14 command-line tool uses **Johnson's algorithm** to compute routes for every pair of stations when the network loads.
 
-## Why This Matters for Electric Vehicles
+[Build and run](#build-and-run) · [CLI walkthrough](#interactive-cli-walkthrough) · [Benchmarks](#performance-benchmarks) · [CSV format](data/FORMAT.md)
 
-Traditional GPS and routing systems optimize for **distance** or **travel time** using non-negative edge weights. For Electric Vehicles, however, the shortest or fastest route is often **not** the most energy-efficient route:
+## Project demo
 
-- **Elevation & Regenerative Braking:** Driving uphill consumes significant battery power, while driving downhill allows an EV's regenerative braking system to recover kinetic energy back into the battery.
-- **Negative Edge Weights:** When a road segment recovers more energy than it consumes (`consumed_kwh - recovered_kwh < 0`), the segment has a **negative net energy weight**.
-- **Why Standard Dijkstra Fails:** Dijkstra's algorithm assumes all edge weights are non-negative and can return suboptimal paths or fail to recognize downhill recovery detours when negative weights are present.
-- **Why All-Pairs Precomputation:** EV fleet dispatchers, range-anxiety planners, and station-to-station navigation tools frequently query optimal routes between *any* pair of charging stations. Precomputing all-pairs minimum-energy paths enables instant route lookups.
+<!-- Add the public recording URL here when available. -->
 
-This project models road networks as directed weighted graphs and uses **Johnson's Algorithm** to handle negative regenerative-recovery edges safely and efficiently.
+From Ridge Hub to River Plaza, the direct road costs **3.3 kWh**. Going through Valley Charge brings the total to **−0.5 kWh**. The detour saves **3.8 kWh** in the sample network.
 
----
+```text
+> ROUTE A C
+Ridge Hub -> River Plaza: A -> B -> C | -0.500000 kWh (net regenerative-energy recovery) | 2 road segments
+```
 
-## How It Works
+| Road | Consumed | Recovered | Net energy |
+| --- | ---: | ---: | ---: |
+| A → C | 3.5 kWh | 0.2 kWh | 3.3 kWh |
+| A → B | 1.0 kWh | 2.5 kWh | −1.5 kWh |
+| B → C | 1.4 kWh | 0.4 kWh | 1.0 kWh |
 
-Each charging station is a **vertex** ($V$) and each directed road segment is an **edge** ($E$) weighted by net energy:
+## Key features
 
-$$w(u, v) = \text{consumed\_kwh} - \text{recovered\_kwh}$$
+- Load directed roads and charging stations from validated CSV files.
+- Query by station ID or name, list routes from one source, or display the full energy matrix.
+- Handle parallel roads, isolated stations, and disconnected components.
+- Detect negative-energy cycles across the network, including disconnected components.
 
-### Johnson's Algorithm Pipeline
+## How it works
 
-Instead of running Bellman-Ford from every station ($O(V^2 E)$) or Floyd-Warshall ($O(V^3)$), Johnson's algorithm combines **Bellman-Ford** and **Dijkstra** to achieve $O(V E + V^2 \log V)$ on sparse road networks:
+### Why regenerative braking matters
 
-1. **Potential Computation & Cycle Detection (`BellmanFord::potentials`)**  
-   Runs Bellman-Ford from a virtual zero-cost super-source connected to all vertices to compute vertex potentials $h(v)$. If a **negative energy cycle** exists anywhere in the network (making minimum energy unbounded), the optimizer rejects the graph immediately.
-2. **Non-Negative Edge Reweighting (`Johnson::run`)**  
-   Transforms each edge weight into a non-negative weight while preserving all shortest paths:
-   $$w'(u, v) = w(u, v) + h(u) - h(v) \ge 0$$
-3. **All-Pairs Dijkstra (`Dijkstra::run`)**  
-   Runs priority-queue Dijkstra from every station on the reweighted non-negative graph.
-4. **Distance Un-shifting & Path Reconstruction (`reconstructPath`)**  
-   Converts reweighted distances back to true kWh values ($d(u, v) = d'(u, v) - h(u) + h(v)$) and reconstructs the exact sequence of charging stations.
+Each charging station is a vertex. Each road is a directed edge with a weight in kilowatt-hours.
 
----
+$$w(u,v) = \text{energy consumed} - \text{energy recovered}$$
 
-## Project Structure
+A downhill road can have a negative weight. Standard Dijkstra assumes nonnegative weights, so running it directly on this network could produce incorrect routes.
+
+### Johnson's algorithm
+
+1. **Compute potentials.** [Bellman-Ford](src/algorithms/BellmanFord.cpp) initializes every distance to zero, equivalent to adding a virtual source with zero-cost edges to every station. It computes a potential $h(v)$ for each station. If it detects a negative cycle, the optimizer rejects the network because repeating that cycle would reduce the modeled energy cost without limit.
+2. **Reweight roads.** [Johnson](src/algorithms/Johnson.cpp) computes $w'(u,v) = w(u,v) + h(u) - h(v)$. The potential terms cancel at intermediate stations, so every path between the same endpoints receives the same adjustment.
+3. **Compute shortest paths.** [Dijkstra](src/algorithms/Dijkstra.cpp) runs from each station on the nonnegative reweighted graph using a binary heap.
+4. **Restore energy costs.** The optimizer converts distances back to kWh using $d(u,v) = d'(u,v) - h(u) + h(v)$. It stores distances and predecessors, then [reconstructs the station sequence](src/utils/PathReconstruction.cpp) when a route is requested.
+
+## Time and space complexity
+
+$V$ counts stations and $E$ counts directed roads, including parallel roads. The priority queue keeps older entries and skips them when popped.
+
+| Operation | Worst-case cost |
+| --- | --- |
+| Bellman-Ford potentials | $O(V + VE)$ |
+| One Dijkstra run | $O(V + E \log(E+1))$ |
+| Johnson's algorithm, all sources | $O(V^2 + VE \log(E+1))$ |
+| Energy lookup by resolved station indices | $O(1)$ |
+| Path reconstruction | $O(V)$ |
+| Total optimizer storage | $O(V^2 + E)$ |
+
+Station IDs use a hash table. Looking up a station by name scans up to $V$ stations to detect duplicate names. The two $V \times V$ matrices are the main memory cost for large sparse networks.
+
+## Performance benchmarks
+
+One local run on synthetic directed graphs with four outgoing roads per station produced the following timings. Each graph includes a connected ring and uses generated potentials to avoid negative cycles.
+
+| Stations | Roads | Johnson | Floyd–Warshall |
+| ---: | ---: | ---: | ---: |
+| 100 | 400 | 3.003 ms | 2.992 ms |
+| 250 | 1,000 | 19.974 ms | 37.802 ms |
+| 500 | 2,000 | 81.003 ms | — |
+| 1,000 | 4,000 | 348.493 ms | — |
+
+The [benchmark](benchmarks/benchmark.cpp) times the algorithms separately from path validation. It checks every reconstructed path. Through 250 stations, it compares the entire distance matrix with Floyd–Warshall. For larger graphs, it compares three source rows with Bellman-Ford. A dash means the benchmark skipped Floyd–Warshall.
+
+Results vary by machine and compiler. The 50-station run measured 0.000 ms for both algorithms and is omitted from the table.
+
+## Build and run
+
+Run commands from the repository root so the CLI can find [stations.csv](data/stations.csv) and [roads.csv](data/roads.csv). The program uses the C++14 standard library and requires no third-party libraries.
+
+### Windows with PowerShell and MinGW
+
+Install a C++14-capable `g++` on your PATH or pass its location with `.\build.ps1 -Compiler 'C:\path\to\g++.exe'`.
+
+```powershell
+.\build.ps1
+.\run.ps1 tests
+.\run.ps1 cli
+```
+
+Type `EXIT` to return to PowerShell. Run `.\run.ps1 benchmark` to generate `benchmarks/results.csv` locally.
+
+### CMake on Linux and macOS
+
+Use CMake 3.16 or later with a C++14 compiler and a single-configuration generator such as Unix Makefiles.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+(cd build && ctest --output-on-failure)
+./build/ev_cli
+```
+
+### CMake on Windows with Visual Studio
+
+From a PowerShell session with the Visual Studio C++ tools installed, use the Visual Studio generator for your version. This example uses Visual Studio 2022.
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022"
+cmake --build build --config Release
+Push-Location build
+ctest -C Release --output-on-failure
+Pop-Location
+.\build\Release\ev_cli.exe
+```
+
+### Custom networks
+
+Pass the stations file first and the roads file second. For example, after a PowerShell script build, run the following command with your own [CSV files](data/FORMAT.md).
+
+```powershell
+.\build-direct\ev_cli.exe path\to\stations.csv path\to\roads.csv
+```
+
+## Interactive CLI walkthrough
+
+The sample network has 12 stations and 17 directed roads. Station `J` is isolated. Stations `K` and `L` form a separate component. Commands are case-sensitive.
+
+| Command | Description |
+| --- | --- |
+| `LIST_STATIONS` | List all charging station IDs and names |
+| `LIST_EDGES` | Show each road's consumed, recovered, and net kWh |
+| `ROUTE <src> <dst>` | Minimum-energy path between two stations (quote names with spaces) |
+| `FROM <src>` | Minimum-energy paths from `<src>` to every station |
+| `ALL_PAIRS` | Print the full aligned all-pairs minimum-energy matrix (kWh) |
+| `EXIT` | Exit the CLI |
+
+### Sample session
+
+```text
+> ROUTE A B
+Ridge Hub -> Valley Charge: A -> B | -1.500000 kWh (net regenerative-energy recovery) | 1 road segments
+
+> ROUTE "Ridge Hub" "City Central"
+Ridge Hub -> City Central: A -> B -> C -> D | 1.000000 kWh | 3 road segments
+
+> ROUTE A J
+Ridge Hub -> Remote Island: No route
+
+> ALL_PAIRS
+kWh |    A     B     C    D    E    F    G    H    I    J    K    L
+----+--------------------------------------------------------------
+A   |    0  -1.5  -0.5    1    2    2  3.5  4.5    6  inf  inf  inf
+B   |   12     0     1  2.5  3.5  3.5    5    6  7.5  inf  inf  inf
+...
+J   |  inf   inf   inf  inf  inf  inf  inf  inf  inf    0  inf  inf
+K   |  inf   inf   inf  inf  inf  inf  inf  inf  inf  inf    0  1.5
+L   |  inf   inf   inf  inf  inf  inf  inf  inf  inf  inf  1.8    0
+```
+
+Station IDs take precedence over names. Use IDs when stations share a name. Negative values indicate net energy recovery. The value `inf` means the destination is unreachable.
+
+## Testing and verification
+
+The [test suite](tests/tests.cpp) contains 21 tests covering graph validation, unreachable destinations, parallel edges, self-loops, negative cycles, ambiguous names, malformed CSV input, path reconstruction, and arithmetic overflow.
+
+The tests compare Johnson's results with a hand-calculated matrix and an independent Floyd–Warshall implementation, including 25 deterministic synthetic graphs. The test badge records the last verified local run.
+
+## Project structure
 
 ```text
 ev-route-optimizer-cpp/
@@ -52,7 +185,7 @@ ev-route-optimizer-cpp/
 │   │   ├── Dijkstra.h/.cpp     # Non-negative priority-queue shortest paths
 │   │   └── Johnson.h/.cpp      # All-pairs reweighting & orchestration
 │   ├── data/
-│   │   └── NetworkLoader.h/.cpp# CSV parser & schema validation
+│   │   └── NetworkLoader.h/.cpp # CSV parser & schema validation
 │   ├── graph/
 │   │   └── Graph.h/.cpp        # Directed graph, station resolution & adjacency list
 │   ├── models/
@@ -77,100 +210,14 @@ ev-route-optimizer-cpp/
 └── run.ps1                     # PowerShell runner (cli / tests / benchmark)
 ```
 
----
+## Scope and limitations
 
-## Build & Run
+- Energy values come from the input files. Coordinates are optional metadata. The optimizer does not estimate energy from elevation, traffic, or speed.
+- Routes minimize total net energy. Battery capacity, initial charge, charging time, and charge limits along the route are outside the model. A low-energy route may still exceed the vehicle's available charge on an early segment.
+- [Floating-point comparisons](include/ev/Numeric.h) use an absolute tolerance of `1e-10` kWh. Very small improvements and negative cycles can go undetected. The CLI matrix rounds to two decimal places.
 
-Requires any **C++14** compiler (GCC 6.3+, MinGW-w64, Clang, or MSVC) and uses **zero external dependencies**.
+## Future improvements
 
-### PowerShell (Windows)
-
-```powershell
-.\build.ps1
-.\run.ps1 tests       # Run all 21 unit tests
-.\run.ps1 cli         # Launch the interactive CLI
-.\run.ps1 benchmark   # Run benchmarks and write benchmarks/results.csv
-```
-
-To use a specific compiler binary:
-
-```powershell
-.\build.ps1 -Compiler 'C:\path\to\g++.exe'
-```
-
-### CMake (Cross-Platform)
-
-```powershell
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-ctest --test-dir build --output-on-failure
-.\build\ev_cli.exe
-```
-
-Run executables from the project root so `data/stations.csv` and `data/roads.csv` resolve automatically, or pass custom CSV files:
-
-```powershell
-.\build-direct\ev_cli.exe path\to\stations.csv path\to\roads.csv
-```
-
----
-
-## Interactive CLI Walkthrough
-
-The included sample dataset models a 12-station (`A`–`L`) hill-to-city corridor with 17 directed roads — including a downhill regenerative segment (`A -> B` with `-1.5 kWh` net energy), an isolated station (`J`), and a disconnected two-station component (`K <-> L`).
-
-| Command | Description |
-| --- | --- |
-| `LIST_STATIONS` | List all charging station IDs and names |
-| `LIST_EDGES` | Show each road's consumed, recovered, and net kWh |
-| `ROUTE <src> <dst>` | Minimum-energy path between two stations (quote names with spaces) |
-| `FROM <src>` | Minimum-energy paths from `<src>` to every station |
-| `ALL_PAIRS` | Print the full aligned all-pairs minimum-energy matrix (kWh) |
-| `EXIT` | Exit the CLI |
-
-### Sample Session
-
-```text
-> ROUTE A B
-Ridge Hub -> Valley Charge: A -> B | -1.500000 kWh (net regenerative-energy recovery) | 1 road segments
-
-> ROUTE "Ridge Hub" "City Central"
-Ridge Hub -> City Central: A -> B -> C -> D | 1.000000 kWh | 3 road segments
-
-> ROUTE A J
-Ridge Hub -> Remote Island: No route
-
-> ALL_PAIRS
-kWh |    A     B     C    D    E    F    G    H    I    J    K    L
-----+--------------------------------------------------------------
-A   |    0  -1.5  -0.5    1    2    2  3.5  4.5    6  inf  inf  inf
-B   |   12     0     1  2.5  3.5  3.5    5    6  7.5  inf  inf  inf
-...
-J   |  inf   inf   inf  inf  inf  inf  inf  inf  inf    0  inf  inf
-K   |  inf   inf   inf  inf  inf  inf  inf  inf  inf  inf    0  1.5
-L   |  inf   inf   inf  inf  inf  inf  inf  inf  inf  inf  1.8    0
-```
-
-- Station IDs take precedence over names; duplicate names require IDs.
-- Negative values denote **net regenerative energy recovery**; `inf` denotes unreachable stations.
-
----
-
-## Testing & Verification
-
-The test suite (`tests/tests.cpp`) validates:
-- Empty, single-station, disconnected, parallel-edge, and self-loop graphs
-- Positive, negative, and zero-weight edge handling in Bellman-Ford, Dijkstra, and Johnson
-- Negative-cycle detection (both connected and disconnected components)
-- Cross-validation of Johnson's all-pairs matrix against Floyd-Warshall and Bellman-Ford oracles
-- CSV validation, malformed input error reporting, ambiguous station names, and arithmetic overflow protection
-
-Run `.\run.ps1 tests` to execute all 21 tests.
-
----
-
-## Scope & Limitations
-
-- See [data/FORMAT.md](data/FORMAT.md) for CSV input rules and constraints.
-- Road energy costs are static per-segment values (`consumed_kwh - recovered_kwh`).
-- This project focuses on graph-theoretic minimum-energy routing and does not model battery capacity / state-of-charge (SoC) constraints, charging durations, or dynamic traffic conditions.
+- Track the battery charge after each road to check whether a vehicle can complete a trip.
+- Offer single-source queries for networks too large to store all pairs.
+- Use station coordinates to visualize routes and energy recovery.
