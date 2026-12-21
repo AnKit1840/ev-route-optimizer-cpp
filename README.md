@@ -9,22 +9,31 @@ Find the **minimum net energy** route between charging stations, including roads
 
 [Build and run](#build-and-run) · [CLI walkthrough](#interactive-cli-walkthrough) · [Benchmarks](#performance-benchmarks) · [CSV format](data/FORMAT.md)
 
+## Why This Matters for Electric Vehicles
+
+Many GPS routing systems optimize for **distance** or **travel time**. For an electric vehicle, the shortest or fastest route can use more battery energy than a longer alternative.
+
+- **Elevation and regenerative braking.** Climbing a hill requires extra energy. On the descent, regenerative braking can return some of that energy to the battery.
+- **Negative edge weights.** When a road segment returns more energy than the vehicle consumes, its net energy cost is negative (`consumed_kwh - recovered_kwh < 0`).
+- **Why standard Dijkstra can fail.** Dijkstra assumes all edge weights are nonnegative. It can finalize a route to a station before discovering a detour that uses less energy thanks to a downhill segment.
+- **Why precompute all pairs?** Fleet dispatchers may need to compare routes between many charging stations throughout the day. Once the optimizer resolves the station indices, it can look up the minimum energy in constant time and reconstruct the route on demand.
+
+This project models the road network as a **directed, weighted graph** and uses **Johnson's algorithm** to handle negative road costs while computing minimum-energy routes between all pairs of stations.
+
 ## Project demo
 
 <!-- Add the public recording URL here when available. -->
 
-From Ridge Hub to River Plaza, the direct road costs **3.3 kWh**. Going through Valley Charge brings the total to **−0.5 kWh**. The detour saves **3.8 kWh** in the sample network.
+On the road from **Ridge Hub (A)** to **Valley Charge (B)**, the vehicle consumes **1.0 kWh** and recovers **2.5 kWh** through regenerative braking. The optimizer reports **−1.5 kWh**, meaning the battery gains **1.5 kWh** over the trip.
 
 ```text
-> ROUTE A C
-Ridge Hub -> River Plaza: A -> B -> C | -0.500000 kWh (net regenerative-energy recovery) | 2 road segments
+> ROUTE A B
+Ridge Hub -> Valley Charge: A -> B | -1.500000 kWh (net regenerative-energy recovery) | 1 road segments
 ```
 
 | Road | Consumed | Recovered | Net energy |
 | --- | ---: | ---: | ---: |
-| A → C | 3.5 kWh | 0.2 kWh | 3.3 kWh |
 | A → B | 1.0 kWh | 2.5 kWh | −1.5 kWh |
-| B → C | 1.4 kWh | 0.4 kWh | 1.0 kWh |
 
 ## Key features
 
@@ -35,13 +44,11 @@ Ridge Hub -> River Plaza: A -> B -> C | -0.500000 kWh (net regenerative-energy r
 
 ## How it works
 
-### Why regenerative braking matters
+### Graph model
 
 Each charging station is a vertex. Each road is a directed edge with a weight in kilowatt-hours.
 
 $$w(u,v) = \text{energy consumed} - \text{energy recovered}$$
-
-A downhill road can have a negative weight. Standard Dijkstra assumes nonnegative weights, so running it directly on this network could produce incorrect routes.
 
 ### Johnson's algorithm
 
