@@ -1,0 +1,6 @@
+build*/
+.toolchain/
+compiler-release.json
+benchmarks/results.csv
+*.exe
+*.o

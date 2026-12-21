@@ -1,0 +1,13 @@
+id,name,latitude,longitude,metadata
+A,Ridge Hub,18.80,73.40,hill corridor
+B,Valley Charge,18.75,73.42,downhill approach
+C,River Plaza,18.70,73.45,river corridor
+D,City Central,18.65,73.48,urban hub
+E,Airport Charge,18.60,73.50,airport corridor
+F,Tech Park,18.62,73.55,business district
+G,East Junction,18.64,73.60,regional junction
+H,Lake Station,18.68,73.62,lakeside
+I,North Depot,18.74,73.60,regional depot
+J,Remote Island,18.90,73.80,isolated station
+K,West Outpost,18.60,73.20,separate component
+L,West Terminal,18.58,73.22,separate component
